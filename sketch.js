@@ -2,7 +2,7 @@
  * 🥷 赛博隔空切水果：p5.js + p5.sound + MediaPipe Hands (手机秒开无阻塞版)
  *
  * 核心保障：
- * 1. 依赖通过 CDN 引入：p5.js / p5.sound（cdnjs）+ MediaPipe Hands 及模型（jsDelivr），仓库只保留纯 HTML/CSS/JS 三个文件。
+ * 1. 所有 p5.js、p5.sound、MediaPipe Hands WASM 与 tflite 模型文件全部本地化 (./mediapipe/)，彻底摆脱海外 CDN 卡死问题。
  * 2. 移除了会阻塞手机 WebGL 的 await hands.initialize() 与死锁的 onloadedmetadata，摄像头打开后立即进入游戏界面，AI 模型在后台自动流式预热。
  * 3. 精准计算手机竖屏 object-fit: cover 裁剪偏移，手指画面与刀尖光点 100% 重合。
  * 4. ☝️单指、✌️双指、🖐️五指手刀、👌捏合 全部自带刀光可切水果，并带 3 帧防抖稳定器。
@@ -834,7 +834,7 @@ function launchHandTracking(useCpu) {
   const videoEl = document.getElementById('videoEl');
 
   const instance = new Hands({
-    locateFile: file => `https://cdn.jsdelivr.net/npm/@mediapipe/hands@0.4.1646424915/${file}`
+    locateFile: file => `./mediapipe/${file}`
   });
 
   instance.setOptions({
