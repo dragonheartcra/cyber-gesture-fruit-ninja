@@ -1,15 +1,19 @@
 /**
- * 🥷 赛博隔空切水果：p5.js + p5.sound + MediaPipe Hands (PC & 手机自适应版)
- * 支持：5种摄像头隔空手势 + 麦克风狮吼功声控 + 手机触控与竖屏自适应
+ * 🥷 赛博隔空切水果：p5.js + p5.sound + MediaPipe Hands (手机与PC全兼容修复版)
+ *
+ * 核心修复：
+ * 1. 移除 @mediapipe/camera_utils 的 Camera.start() 二次抢占摄像头 Bug，改用单次 getUserMedia + 独立帧循环，彻底解决手机摄像头失效问题。
+ * 2. 摄像头与麦克风改为顺序请求，避免手机浏览器并发权限弹窗冲突。
+ * 3. 精准计算手机竖屏 object-fit: cover 裁剪偏移，手指画面与刀尖光点 100% 重合。
+ * 4. 升级手势武器系统：☝️单指、✌️双指、🖐️五指手刀、👌捏合 全部自带刀光可切水果，并加入帧防抖稳定器。
  */
 
-// ─── 设备检测与全局状态 ───────────────────────────────────
-const isMobileDevice = /Android|webOS|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini/i.test(
-  navigator.userAgent
-) || window.innerWidth < 768;
+const isMobileDevice =
+  /Android|webOS|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini/i.test(navigator.userAgent) ||
+  window.innerWidth < 768;
 
 let gameState = 'boot'; // boot | loading | menu | playing | gameover
-let gameMode = 'classic'; // classic (漏10果/切炸弹结束) | zen (90秒限时无炸弹狂欢)
+let gameMode = 'classic'; // classic | zen
 
 let score = 0;
 let missed = 0;
@@ -21,7 +25,7 @@ let combo = 0;
 let comboTimer = 0;
 let spawnTimer = 0;
 
-// 实体数组
+// 实体池
 let fruits = [];
 let particles = [];
 let shockwaves = [];
@@ -30,16 +34,24 @@ let slashTrail = [];
 let snowFlakes = [];
 
 // 手势与骨骼追踪状态
+let cameraActive = false;
+let aiModelReady = false;
 let handVisible = false;
 let handLandmarks = null;
-let currentGesture = 'none'; // single | double | pinch | fist | palm | none
-let cursorX = -1, cursorY = -1;
-let prevCursorX = -1, prevCursorY = -1;
-let palmCenterX = -1, palmCenterY = -1;
+let currentGesture = 'single'; // single | double | palm | pinch | fist
+let gestureCandidate = 'single';
+let gestureConfirmFrames = 0;
+
+let cursorX = -1,
+  cursorY = -1;
+let prevCursorX = -1,
+  prevCursorY = -1;
+let palmCenterX = -1,
+  palmCenterY = -1;
 let handSpeed = 0;
 
 // 技能与能量状态
-let freezeEnergy = 100; // 0 ~ 100
+let freezeEnergy = 100;
 let isFreezing = false;
 let isMagnetActive = false;
 let isShieldActive = false;
@@ -48,11 +60,10 @@ let isShieldActive = false;
 let mic = null;
 let micReady = false;
 let micLevel = 0;
-const ROAR_THRESHOLD = 0.16; // 音量触发阈值
-let roarCooldown = 0; // 冷却帧数 (600帧 ≈ 10秒)
-const ROAR_MAX_CD = 600;
+const ROAR_THRESHOLD = 0.16;
+let roarCooldown = 0;
+const ROAR_MAX_CD = 540; // 约 9 秒冷却
 
-// 悬停/点按环形按钮
 let menuButtons = [];
 let gameOverButtons = [];
 
@@ -89,7 +100,6 @@ class SoundEngine {
       console.warn('AudioContext 启动提示:', e);
     }
 
-    // 刀光破空噪声合成器
     this.noise = new p5.Noise('white');
     this.noiseFilter = new p5.BandPass();
     this.noise.disconnect();
@@ -100,7 +110,6 @@ class SoundEngine {
     this.noise.start();
     this.noise.amp(0);
 
-    // 主旋律振荡器池（用于切水果、连击、按钮悬停）
     this.oscPool = [];
     for (let i = 0; i < 6; i++) {
       let osc = new p5.Oscillator('triangle');
@@ -113,7 +122,6 @@ class SoundEngine {
     }
     this.oscIndex = 0;
 
-    // 低音爆炸振荡器
     this.boomOsc = new p5.Oscillator('sawtooth');
     this.boomEnv = new p5.Envelope();
     this.boomEnv.setADSR(0.01, 0.35, 0.1, 0.45);
@@ -130,12 +138,13 @@ class SoundEngine {
     return v;
   }
 
-  playWhoosh(speed, isHeavy) {
+  playWhoosh(speed, mode) {
     if (!this.initialized || this.whooshCooldown > 0) return;
-    const freq = constrain(map(speed, 15, 85, 600, 2400), 500, 2600);
-    this.noiseFilter.freq(isHeavy ? freq * 0.7 : freq);
-    this.noiseFilter.res(isHeavy ? 3 : 6);
-    this.noiseEnv.setRange(isHeavy ? 0.45 : 0.28, 0);
+    const freq = constrain(map(speed, 14, 85, 600, 2400), 500, 2600);
+    const mult = mode === 'double' ? 0.72 : mode === 'palm' ? 0.85 : 1.0;
+    this.noiseFilter.freq(freq * mult);
+    this.noiseFilter.res(mode === 'single' ? 6 : 3);
+    this.noiseEnv.setRange(mode === 'single' ? 0.28 : 0.42, 0);
     this.noiseEnv.play(this.noise);
     this.whooshCooldown = 7;
   }
@@ -270,17 +279,47 @@ class SoundEngine {
 
 const sfx = new SoundEngine();
 
-// ─── 水果与炸弹实体类（自适应横竖屏抛射物理） ─────────────
+// ─── 解决手机竖屏 object-fit: cover 坐标偏移的精准映射函数 ────
+function mapVideoNormalizedToScreen(normX, normY) {
+  const videoEl = document.getElementById('videoEl');
+  const vw = videoEl.videoWidth || 640;
+  const vh = videoEl.videoHeight || 480;
+
+  const screenRatio = width / height;
+  const videoRatio = vw / vh;
+
+  let renderW, renderH, offsetX, offsetY;
+  if (screenRatio > videoRatio) {
+    renderW = width;
+    renderH = width / videoRatio;
+    offsetX = 0;
+    offsetY = (height - renderH) / 2;
+  } else {
+    renderH = height;
+    renderW = height * videoRatio;
+    offsetX = (width - renderW) / 2;
+    offsetY = 0;
+  }
+
+  // 视频画面做了水平镜像 scaleX(-1)，所以 X 取 (1 - normX)
+  const sx = (1 - normX) * renderW + offsetX;
+  const sy = normY * renderH + offsetY;
+  return {
+    x: constrain(sx, 0, width),
+    y: constrain(sy, 0, height)
+  };
+}
+
+// ─── 水果与炸弹实体类 ─────────────────────────────────────
 class Fruit {
   constructor() {
     const isPortrait = height > width;
-    this.r = isPortrait ? random(30, 42) : random(38, 54);
+    this.r = isPortrait ? random(32, 44) : random(38, 54);
     this.x = random(this.r * 1.6, width - this.r * 1.6);
     this.y = height + this.r + 20;
 
-    // 根据屏幕高度动态计算垂直抛射速度，保证竖屏手机也能飞到中上部
-    this.gravity = isPortrait ? 0.32 : 0.36;
-    const peakHeight = height * random(0.58, 0.78);
+    this.gravity = isPortrait ? 0.30 : 0.35;
+    const peakHeight = height * random(0.60, 0.80);
     this.vy = -Math.sqrt(2 * this.gravity * peakHeight);
 
     const targetX = width * 0.5 + random(-width * 0.26, width * 0.26);
@@ -320,37 +359,37 @@ class Fruit {
   }
 
   update(timeScale) {
-    // 磁力黑洞吸附效果（👌捏合手势且非炸弹）
+    // 👌 捏合手势：引力黑洞把全屏水果吸向指尖自动切碎
     if (isMagnetActive && !this.isBomb && !this.sliced && cursorX > 0) {
       const dx = cursorX - this.x;
       const dy = cursorY - this.y;
       const d = Math.hypot(dx, dy);
-      if (d < 480 && d > 25) {
-        this.vx += (dx / d) * 1.15;
-        this.vy += (dy / d) * 1.15;
-        this.vx *= 0.94;
-        this.vy *= 0.94;
+      if (d < 520 && d > 15) {
+        this.vx += (dx / d) * 1.45;
+        this.vy += (dy / d) * 1.45;
+        this.vx *= 0.92;
+        this.vy *= 0.92;
       }
     }
 
-    // 五指张开护盾弹开炸弹效果（🖐️张手）
+    // 🖐️ 五指张开护盾：靠近的炸弹会被自动弹飞并加分
     if (isShieldActive && this.isBomb && !this.sliced && palmCenterX > 0) {
       const dx = this.x - palmCenterX;
       const dy = this.y - palmCenterY;
       const d = Math.hypot(dx, dy);
-      const shieldRadius = min(width, height) * 0.22;
+      const shieldRadius = min(width, height) * 0.24;
       if (d < shieldRadius + this.r) {
         const pushAngle = atan2(dy, dx);
-        this.vx = cos(pushAngle) * 18;
-        this.vy = sin(pushAngle) * 18 - 4;
+        this.vx = cos(pushAngle) * 19;
+        this.vy = sin(pushAngle) * 19 - 5;
         if (!this.repelled) {
           this.repelled = true;
           sfx.playShieldBounce();
-          shockwaves.push(new Shockwave(this.x, this.y, '#4eff95', 90));
+          shockwaves.push(new Shockwave(this.x, this.y, '#4eff95', 95));
           scoreFloats.push({
             x: this.x,
             y: this.y,
-            text: '🛡️ 弹开炸弹 +2',
+            text: '🛡️ 手刀弹飞炸弹 +2',
             color: '#4eff95',
             life: 45,
             vy: -2.2
@@ -366,9 +405,8 @@ class Fruit {
     this.y += this.vy * timeScale;
     this.rot += this.spin * timeScale;
 
-    // 防止水果飞出左右边界
-    if (this.x < this.r && this.vx < 0) this.vx *= -0.7;
-    if (this.x > width - this.r && this.vx > 0) this.vx *= -0.7;
+    if (this.x < this.r && this.vx < 0) this.vx *= -0.75;
+    if (this.x > width - this.r && this.vx > 0) this.vx *= -0.75;
 
     if (this.sliced) {
       this.alpha -= 9;
@@ -466,7 +504,7 @@ class Fruit {
   }
 }
 
-// ─── 果汁飞溅粒子与冲击波 ─────────────────────────────────
+// ─── 粒子与冲击波 ─────────────────────────────────────────
 class Particle {
   constructor(x, y, vx, vy, col, r, life) {
     this.x = x;
@@ -521,7 +559,7 @@ class Shockwave {
   }
 }
 
-// ─── 隔空悬停交互圆钮（自动适配横屏左右排列 / 竖屏上下排列） ──
+// ─── 隔空悬停/点击交互圆钮 ────────────────────────────────
 class HoverButton {
   constructor(desktopPos, portraitPos, radius, title, subtitle, accentColor, onTrigger) {
     this.desktopPos = desktopPos;
@@ -531,7 +569,7 @@ class HoverButton {
     this.subtitle = subtitle;
     this.accentColor = accentColor;
     this.onTrigger = onTrigger;
-    this.progress = 0; // 0 ~ 100
+    this.progress = 0;
   }
 
   get layout() {
@@ -555,10 +593,11 @@ class HoverButton {
   updateAndDraw() {
     const { x, y, r } = this.layout;
     const d = cursorX > 0 ? dist(cursorX, cursorY, x, y) : 9999;
-    const isHover = d < r;
+    const dPalm = palmCenterX > 0 ? dist(palmCenterX, palmCenterY, x, y) : 9999;
+    const isHover = min(d, dPalm) < r * 1.15;
 
     if (isHover) {
-      this.progress = min(100, this.progress + 3.4);
+      this.progress = min(100, this.progress + 3.6);
       if (frameCount % 6 === 0) {
         sfx.playHoverTick(this.progress / 100);
       }
@@ -605,7 +644,7 @@ class HoverButton {
 
 // ─── p5.js 生命周期入口 ───────────────────────────────────
 function setup() {
-  pixelDensity(1); // 提升手机高分屏渲染帧率
+  pixelDensity(1);
   const cnv = createCanvas(windowWidth, windowHeight);
   cnv.parent('canvas-container');
 
@@ -628,7 +667,7 @@ function setup() {
     document.getElementById('boot-overlay').classList.add('hidden');
     document.getElementById('loading-overlay').classList.remove('hidden');
     gameState = 'loading';
-    await initMicrophoneAndCamera();
+    await initCameraMicAndAI();
   });
 
   setupTouchMouseAndKeyboardFallback();
@@ -682,7 +721,6 @@ function setupButtons() {
   ];
 }
 
-// 底部技能卡片支持手机触屏直接点击切换手势/释放狮吼功
 function setupDockCardClickEvents() {
   const cards = document.querySelectorAll('.gesture-card');
   cards.forEach(card => {
@@ -695,93 +733,108 @@ function setupDockCardClickEvents() {
         }
       } else {
         currentGesture = g;
+        gestureCandidate = g;
         updateGestureDockUI();
       }
     });
   });
 }
 
-// ─── 麦克风 (p5.AudioIn) + MediaPipe Hands 初始化 ─────────
-async function initMicrophoneAndCamera() {
-  // 1. 启动 p5.AudioIn 麦克风声控监听
+// ─── 单次摄像头申请 + 顺序开启麦克风 + 独立 MediaPipe 帧循环 ──
+async function initCameraMicAndAI() {
+  const loadingMsg = document.getElementById('loading-msg');
+  const videoEl = document.getElementById('videoEl');
+
+  // 第 1 步：只调用一次 getUserMedia 开启前置摄像头（绝不使用 Camera 工具类二次抢占）
+  try {
+    loadingMsg.textContent = '📷 正在打开前置摄像头...';
+    const constraints = {
+      video: {
+        facingMode: 'user',
+        width: { ideal: isMobileDevice ? 640 : 960 },
+        height: { ideal: isMobileDevice ? 480 : 540 }
+      },
+      audio: false
+    };
+    const stream = await navigator.mediaDevices.getUserMedia(constraints);
+    videoEl.srcObject = stream;
+    await new Promise(resolve => {
+      if (videoEl.readyState >= 1) resolve();
+      else videoEl.onloadedmetadata = resolve;
+    });
+    await videoEl.play();
+    cameraActive = true;
+  } catch (err) {
+    console.warn('摄像头开启失败:', err);
+    cameraActive = false;
+    loadingMsg.textContent = '⚠️ 未获取到摄像头权限，已启用触屏/鼠标切水果模式！';
+  }
+
+  // 第 2 步：摄像头就绪后，再顺序启动麦克风声控监听（避免手机权限弹窗冲突）
   try {
     mic = new p5.AudioIn();
     mic.start(() => {
       micReady = true;
     });
   } catch (err) {
-    console.warn('麦克风未授权，跳过声控:', err);
+    console.warn('麦克风未授权:', err);
   }
 
-  // 2. 启动前置摄像头（手机采用轻量级分辨率保证流畅度）
-  const videoEl = document.getElementById('videoEl');
-  const camWidth = isMobileDevice ? 480 : 960;
-  const camHeight = isMobileDevice ? 360 : 540;
+  // 第 3 步：如果摄像头已开启，初始化 MediaPipe Hands 并启动帧检测循环
+  if (cameraActive && typeof Hands !== 'undefined') {
+    try {
+      loadingMsg.textContent = '🧠 正在加载 AI 手势识别模型 (首次约需 2~3 秒)...';
+      const hands = new Hands({
+        locateFile: file => `https://cdn.jsdelivr.net/npm/@mediapipe/hands@0.4.1646424915/${file}`
+      });
 
-  try {
-    const stream = await navigator.mediaDevices.getUserMedia({
-      video: {
-        width: { ideal: camWidth },
-        height: { ideal: camHeight },
-        facingMode: 'user'
-      },
-      audio: false
-    });
-    videoEl.srcObject = stream;
-    await new Promise(resolve => (videoEl.onloadedmetadata = resolve));
-    await videoEl.play();
-  } catch (err) {
-    document.getElementById('loading-msg').textContent =
-      '未开启摄像头权限，已启用触屏/鼠标手势模式！';
-    setTimeout(() => enterMenuScreen(), 900);
-    return;
+      hands.setOptions({
+        maxNumHands: 1,
+        modelComplexity: 1,
+        minDetectionConfidence: 0.48,
+        minTrackingConfidence: 0.45
+      });
+
+      hands.onResults(onHandResults);
+
+      if (typeof hands.initialize === 'function') {
+        await hands.initialize();
+      }
+      aiModelReady = true;
+
+      // 独立异步帧泵：只有上一帧推理完毕且视频有画面时才送入下一帧，手机不卡顿
+      let isSendingFrame = false;
+      async function pumpVideoFrame() {
+        if (cameraActive && videoEl.readyState >= 2 && !isSendingFrame) {
+          isSendingFrame = true;
+          try {
+            await hands.send({ image: videoEl });
+          } catch (e) {
+            console.warn('Frame send err:', e);
+          }
+          isSendingFrame = false;
+        }
+        requestAnimationFrame(pumpVideoFrame);
+      }
+      requestAnimationFrame(pumpVideoFrame);
+    } catch (err) {
+      console.warn('MediaPipe 初始化失败:', err);
+    }
   }
 
-  if (typeof Hands === 'undefined') {
-    enterMenuScreen();
-    return;
-  }
-
-  try {
-    const hands = new Hands({
-      locateFile: file => `https://cdn.jsdelivr.net/npm/@mediapipe/hands@0.4.1646424915/${file}`
-    });
-
-    // 手机使用 modelComplexity: 0 极速模型避免发热掉帧，电脑使用 1
-    hands.setOptions({
-      maxNumHands: 1,
-      modelComplexity: isMobileDevice ? 0 : 1,
-      minDetectionConfidence: 0.5,
-      minTrackingConfidence: 0.45
-    });
-
-    hands.onResults(onHandResults);
-
-    const camera = new Camera(videoEl, {
-      onFrame: async () => {
-        await hands.send({ image: videoEl });
-      },
-      width: camWidth,
-      height: camHeight
-    });
-
-    await camera.start();
-    enterMenuScreen();
-  } catch (err) {
-    console.warn('MediaPipe 初始化降级为触控模式:', err);
-    enterMenuScreen();
-  }
+  enterMenuScreen();
+  updateGestureDockUI();
 }
 
-// ─── 5种核心手势识别算法 ──────────────────────────────────
-function classifyHandGesture(lm) {
+// ─── 5种核心手势识别算法（带防抖稳定器） ──────────────────
+function classifyHandGestureRaw(lm) {
   const wrist = lm[0];
 
   function isFingerExtended(tipIdx, pipIdx, mcpIdx) {
     const tipDist = Math.hypot(lm[tipIdx].x - wrist.x, lm[tipIdx].y - wrist.y);
     const pipDist = Math.hypot(lm[pipIdx].x - wrist.x, lm[pipIdx].y - wrist.y);
     const mcpDist = Math.hypot(lm[mcpIdx].x - wrist.x, lm[mcpIdx].y - wrist.y);
-    return tipDist > pipDist * 1.12 && tipDist > mcpDist * 1.36;
+    return tipDist > pipDist * 1.08 && tipDist > mcpDist * 1.30;
   }
 
   const indexExt = isFingerExtended(8, 6, 5);
@@ -792,23 +845,23 @@ function classifyHandGesture(lm) {
   const pinchDist = Math.hypot(lm[4].x - lm[8].x, lm[4].y - lm[8].y);
   const extCount = [indexExt, middleExt, ringExt, pinkyExt].filter(Boolean).length;
 
-  // 1. 👌 捏合手势
+  // 1. 👌 捏合手势：拇指与食指捏合，其余手指伸展
   if (pinchDist < 0.058 && (middleExt || ringExt)) {
     return 'pinch';
   }
-  // 2. ✊ 握拳手势
+  // 2. ✊ 握拳手势：四指全部弯曲收拢
   if (extCount === 0) {
     return 'fist';
   }
-  // 3. 🖐️ 五指张开护盾
+  // 3. 🖐️ 五指张开（烈焰手刀 + 护盾）：3根及以上手指伸开
   if (extCount >= 3) {
     return 'palm';
   }
-  // 4. ✌️ 双指狂暴重剑
+  // 4. ✌️ 双指紫电重剑：食指 + 中指伸出
   if (indexExt && middleExt && !ringExt) {
     return 'double';
   }
-  // 5. ☝️ 单指疾风刃
+  // 5. ☝️ 单指疾风剑
   return 'single';
 }
 
@@ -824,15 +877,41 @@ function onHandResults(results) {
 
   const lm = results.multiHandLandmarks[0];
   handLandmarks = lm;
-  currentGesture = classifyHandGesture(lm);
 
-  const rawTipX = (1 - lm[8].x) * width;
-  const rawTipY = lm[8].y * height;
-  palmCenterX = (1 - lm[9].x) * width;
-  palmCenterY = lm[9].y * height;
+  // 手势防抖：连续 3 帧识别为同一手势才切换，防止挥手残影导致技能乱跳
+  const rawG = classifyHandGestureRaw(lm);
+  if (rawG === gestureCandidate) {
+    gestureConfirmFrames++;
+    if (gestureConfirmFrames >= 3 && currentGesture !== rawG) {
+      currentGesture = rawG;
+    }
+  } else {
+    gestureCandidate = rawG;
+    gestureConfirmFrames = 1;
+  }
 
-  recordCursorMovement(rawTipX, rawTipY, true);
+  // 使用精准裁剪补偿映射食指尖与掌心坐标
+  const tipPos = mapVideoNormalizedToScreen(lm[8].x, lm[8].y);
+  const palmPos = mapVideoNormalizedToScreen(lm[9].x, lm[9].y);
+  palmCenterX = palmPos.x;
+  palmCenterY = palmPos.y;
+
+  // 如果张开五指当手刀挥砍，用掌心与指尖的中点作为刀锋中心，手感更稳
+  const bladeX = currentGesture === 'palm' ? lerp(tipPos.x, palmPos.x, 0.35) : tipPos.x;
+  const bladeY = currentGesture === 'palm' ? lerp(tipPos.y, palmPos.y, 0.35) : tipPos.y;
+
+  recordCursorMovement(bladeX, bladeY, true);
   updateGestureDockUI();
+}
+
+// 判断当前手势是否拥有刀刃切割能力（单指、双指、张手手刀、捏合旋涡刃 均可切水果！）
+function isCurrentGestureBlade() {
+  return (
+    currentGesture === 'single' ||
+    currentGesture === 'double' ||
+    currentGesture === 'palm' ||
+    currentGesture === 'pinch'
+  );
 }
 
 function recordCursorMovement(targetX, targetY, smooth = false) {
@@ -844,12 +923,11 @@ function recordCursorMovement(targetX, targetY, smooth = false) {
   } else {
     prevCursorX = cursorX;
     prevCursorY = cursorY;
-    cursorX = smooth ? lerp(cursorX, targetX, 0.65) : targetX;
-    cursorY = smooth ? lerp(cursorY, targetY, 0.65) : targetY;
+    cursorX = smooth ? lerp(cursorX, targetX, 0.68) : targetX;
+    cursorY = smooth ? lerp(cursorY, targetY, 0.68) : targetY;
     handSpeed = dist(prevCursorX, prevCursorY, cursorX, cursorY);
 
-    const isBlade = currentGesture === 'single' || currentGesture === 'double';
-    if (gameState === 'playing' && isBlade) {
+    if (gameState === 'playing' && isCurrentGestureBlade()) {
       const steps = Math.max(1, Math.ceil(handSpeed / 10));
       for (let s = 1; s <= steps; s++) {
         const t = s / steps;
@@ -859,8 +937,8 @@ function recordCursorMovement(targetX, targetY, smooth = false) {
           mode: currentGesture
         });
       }
-      if (handSpeed > 18) {
-        sfx.playWhoosh(handSpeed, currentGesture === 'double');
+      if (handSpeed > 16) {
+        sfx.playWhoosh(handSpeed, currentGesture);
       }
     }
   }
@@ -877,21 +955,24 @@ function updateGestureDockUI() {
   });
 
   const pill = document.getElementById('gesture-status-pill');
-  if (!handVisible && currentGesture === 'none') {
-    pill.textContent = isMobileDevice
-      ? '👋 举手对准前置镜头，或直接单指/双指划屏切水果！'
-      : '👋 请将手掌举到摄像头前（或滑动鼠标体验）';
+  if (!cameraActive) {
+    pill.textContent = '🔴 摄像头未开启 · 当前为触屏/鼠标划屏模式';
+    return;
+  }
+
+  if (!handVisible) {
+    pill.textContent = '🟡 摄像头已就绪 · 请将手掌举到镜头前 (离镜头 30~50cm)';
     return;
   }
 
   const descMap = {
-    single: '☝️ 【单指疾风剑】精准切割水果！',
-    double: '✌️ 【双指紫电重剑】超宽刀刃 · 切果额外 +1 分！',
-    pinch: '👌 【引力黑洞】正在把全屏水果吸向手心！',
-    fist: '✊ 【寒冰领域】全场慢动作开启！',
-    palm: '🖐️ 【金刚护盾】刀刃已收起 · 可直接弹飞炸弹！'
+    single: '🟢 已锁定手势：☝️【单指疾风剑】精准切割！',
+    double: '🟢 已锁定手势：✌️【双指紫电剑】宽刃切割 · 得分+1！',
+    palm: '🟢 已锁定手势：🖐️【烈焰手刀】挥掌切果 + 自动弹飞炸弹！',
+    pinch: '🟢 已锁定手势：👌【引力旋涡刃】自动吸附全屏水果并绞碎！',
+    fist: '🟢 已锁定手势：✊【寒冰领域】全场慢动作开启！'
   };
-  pill.textContent = descMap[currentGesture] || '👋 手势追踪中...';
+  pill.textContent = descMap[currentGesture] || '🟢 手势已锁定';
 }
 
 // ─── 游戏主循环 (p5.js draw) ──────────────────────────────
@@ -1129,11 +1210,23 @@ function pointToSegmentDistSq(px, py, ax, ay, bx, by) {
 }
 
 function checkBladeCollisions() {
-  const isBlade = currentGesture === 'single' || currentGesture === 'double';
-  if (!isBlade || slashTrail.length < 2) return;
+  if (!isCurrentGestureBlade()) return;
+
+  // 若处于捏合旋涡状态，指尖周围自带旋转绞肉机判定圈
+  if (currentGesture === 'pinch' && cursorX > 0) {
+    fruits.forEach(f => {
+      if (!f.alive || f.sliced || f.isBomb) return;
+      if (dist(f.x, f.y, cursorX, cursorY) < f.r + 36) {
+        handleFruitSliced(f, false, 0);
+      }
+    });
+  }
+
+  if (slashTrail.length < 2) return;
 
   const isHeavy = currentGesture === 'double';
-  const hitBuffer = isHeavy ? 32 : 18;
+  const isPalmBlade = currentGesture === 'palm';
+  const hitBuffer = isHeavy || isPalmBlade ? 34 : 20;
 
   const n = slashTrail.length;
   for (let i = Math.max(0, n - 8); i < n - 1; i++) {
@@ -1143,6 +1236,9 @@ function checkBladeCollisions() {
 
     fruits.forEach(f => {
       if (!f.alive || f.sliced) return;
+      // 🖐️ 五指张开手刀模式下，护盾会直接弹开炸弹，绝不会误切引爆炸弹！
+      if (f.isBomb && isPalmBlade) return;
+
       const hitRadiusSq = (f.r + hitBuffer) * (f.r + hitBuffer);
       if (pointToSegmentDistSq(f.x, f.y, a.x, a.y, b.x, b.y) <= hitRadiusSq) {
         handleFruitSliced(f, isHeavy, angle);
@@ -1156,7 +1252,7 @@ function handleFruitSliced(f, isHeavy, angle) {
     f.slice(angle);
     sfx.playBombExplosion();
     spawnBombExplosionEffects(f.x, f.y);
-    triggerGameOver('💣 误切炸弹！看到炸弹可切换五指护盾 🖐️');
+    triggerGameOver('💣 误切炸弹！张开五指 🖐️ 手刀可安全弹飞炸弹');
     return;
   }
 
@@ -1164,7 +1260,8 @@ function handleFruitSliced(f, isHeavy, angle) {
   const bonusPts = isHeavy ? f.pts + 1 : f.pts;
   sfx.playSlice(f.freq, combo, isHeavy);
   spawnSliceEffects(f);
-  addScore(bonusPts, f.x, f.y, isHeavy ? '⚡重剑' : '');
+  const tag = isHeavy ? '⚡紫电' : currentGesture === 'palm' ? '🔥手刀' : '';
+  addScore(bonusPts, f.x, f.y, tag);
 }
 
 function spawnSliceEffects(f) {
@@ -1241,26 +1338,36 @@ function handleFruitMissed(x) {
   }
 }
 
-// ─── 绘制刀光、护盾、磁力旋涡与手部骨骼 ───────────────────
+// ─── 绘制不同属性的刀光、护盾、磁力旋涡与手部骨骼 ─────────
 function drawBladeTrail() {
-  if (slashTrail.length < 2) return;
-  const isBlade = currentGesture === 'single' || currentGesture === 'double';
-  if (!isBlade) return;
+  if (slashTrail.length < 2 || !isCurrentGestureBlade()) return;
 
   push();
   for (let i = 1; i < slashTrail.length; i++) {
     const t = i / slashTrail.length;
     const p0 = slashTrail[i - 1];
     const p1 = slashTrail[i];
-    const isHeavy = p1.mode === 'double';
+
+    let glowColor = `rgba(0, 229, 255, ${t * 0.85})`;
+    let bladeWidth = 11;
+    if (p1.mode === 'double') {
+      glowColor = `rgba(205, 80, 255, ${t * 0.9})`;
+      bladeWidth = 20;
+    } else if (p1.mode === 'palm') {
+      glowColor = `rgba(78, 255, 149, ${t * 0.88})`;
+      bladeWidth = 22;
+    } else if (p1.mode === 'pinch') {
+      glowColor = `rgba(255, 200, 0, ${t * 0.88})`;
+      bladeWidth = 14;
+    }
 
     strokeCap(ROUND);
-    stroke(isHeavy ? `rgba(205, 80, 255, ${t * 0.85})` : `rgba(0, 229, 255, ${t * 0.85})`);
-    strokeWeight((isHeavy ? 18 : 10) * t);
+    stroke(glowColor);
+    strokeWeight(bladeWidth * t);
     line(p0.x, p0.y, p1.x, p1.y);
 
     stroke(255, 255, 255, t * 240);
-    strokeWeight((isHeavy ? 6 : 3.5) * t);
+    strokeWeight(bladeWidth * 0.32 * t);
     line(p0.x, p0.y, p1.x, p1.y);
   }
   pop();
@@ -1270,6 +1377,7 @@ function drawHandSkeletonAndCursor() {
   if (!handVisible && cursorX < 0) return;
 
   push();
+  // 绘制精准对齐后的 21 点手部骨骼连线
   if (handLandmarks) {
     const chains = [
       [0, 1, 2, 3, 4],
@@ -1278,25 +1386,26 @@ function drawHandSkeletonAndCursor() {
       [0, 13, 14, 15, 16],
       [0, 17, 18, 19, 20]
     ];
-    stroke(0, 229, 255, 95);
-    strokeWeight(2);
+    stroke(0, 255, 200, 160);
+    strokeWeight(2.5);
     noFill();
     chains.forEach(chain => {
       beginShape();
       chain.forEach(idx => {
-        vertex((1 - handLandmarks[idx].x) * width, handLandmarks[idx].y * height);
+        const pt = mapVideoNormalizedToScreen(handLandmarks[idx].x, handLandmarks[idx].y);
+        vertex(pt.x, pt.y);
       });
       endShape();
     });
   }
 
-  const shieldSize = min(width, height) * 0.42;
+  const shieldSize = min(width, height) * 0.36;
   if (currentGesture === 'palm' && palmCenterX > 0) {
     noFill();
-    stroke(78, 255, 149, 200);
-    strokeWeight(4);
+    stroke(78, 255, 149, 210);
+    strokeWeight(3.5);
     circle(palmCenterX, palmCenterY, shieldSize + sin(frameCount * 0.15) * 10);
-    fill(78, 255, 149, 35);
+    fill(78, 255, 149, 28);
     circle(palmCenterX, palmCenterY, shieldSize - 10);
   } else if (currentGesture === 'pinch' && cursorX > 0) {
     noFill();
@@ -1314,25 +1423,24 @@ function drawHandSkeletonAndCursor() {
       double: '#d580ff',
       pinch: '#ffcc00',
       fist: '#66d9ff',
-      palm: '#4eff95',
-      none: '#ffffff'
+      palm: '#4eff95'
     };
     const col = colorMap[currentGesture] || '#00e5ff';
     noStroke();
     fill(col);
-    circle(cursorX, cursorY, 16);
+    circle(cursorX, cursorY, 18);
     stroke(255);
     strokeWeight(2.5);
     noFill();
-    circle(cursorX, cursorY, 26 + sin(frameCount * 0.2) * 4);
+    circle(cursorX, cursorY, 28 + sin(frameCount * 0.2) * 4);
   }
   pop();
 }
 
-// ─── 主菜单与结算画面绘制 (自适应横竖屏) ─────────────────
+// ─── 主菜单与结算画面绘制 ─────────────────────────────────
 function drawMenuOverlay() {
   push();
-  fill(6, 10, 24, 155);
+  fill(6, 10, 24, 145);
   rect(0, 0, width, height);
 
   const isPortrait = height > width;
@@ -1340,18 +1448,15 @@ function drawMenuOverlay() {
   textStyle(BOLD);
   fill('#ffffff');
   textSize(constrain(width * 0.06, 22, 44));
-  text('🥷 隔空切水果 · 选择模式', width / 2, isPortrait ? height * 0.16 : height * 0.22);
+  text('🥷 隔空切水果 · 选择模式', width / 2, isPortrait ? height * 0.15 : height * 0.20);
 
-  fill('#88e5ff');
-  textStyle(NORMAL);
-  textSize(constrain(width * 0.032, 12, 17));
-  text(
-    isMobileDevice
-      ? '指尖悬停 1 秒或直接点击圆环开始游戏'
-      : '将食指尖悬停在下方圆环上 1 秒即可开始游戏',
-    width / 2,
-    isPortrait ? height * 0.23 : height * 0.30
-  );
+  fill(handVisible ? '#4eff95' : '#ffd166');
+  textStyle(BOLD);
+  textSize(constrain(width * 0.034, 13, 18));
+  const statusHint = handVisible
+    ? '✅ 已识别到你的手！把手指移到下方圆圈上即可开始'
+    : '👋 请把右手举到摄像头前（或直接点击下方圆圈开始）';
+  text(statusHint, width / 2, isPortrait ? height * 0.23 : height * 0.29);
 
   menuButtons.forEach(btn => btn.updateAndDraw());
   pop();
@@ -1379,7 +1484,7 @@ function drawGameOverOverlay() {
 
   fill('rgba(255,255,255,0.65)');
   textSize(constrain(width * 0.03, 12, 14));
-  text('最终得分（对着麦克风大喊一声也可直接重玩！）', width / 2, height * 0.50);
+  text('最终得分（悬停圆环、点击圆环或大喊一声重玩！）', width / 2, height * 0.50);
 
   gameOverButtons.forEach(btn => btn.updateAndDraw());
   pop();
@@ -1402,8 +1507,6 @@ function startGame(mode) {
   freezeEnergy = 100;
   zenTimeLeft = 90;
   lastSecondMillis = millis();
-
-  if (currentGesture === 'none') currentGesture = 'single';
 
   fruits = [];
   particles = [];
@@ -1476,7 +1579,6 @@ function flashScreen(bgGradient) {
 
 // ─── 手机多点触控 + 电脑鼠标/键盘兜底控制 ─────────────────
 function setupTouchMouseAndKeyboardFallback() {
-  // 1. 手机触摸屏：1指滑动=单指剑，2指同时滑动=双指紫电重剑，点击圆环直接触发按钮
   window.addEventListener(
     'touchstart',
     e => {
@@ -1484,7 +1586,6 @@ function setupTouchMouseAndKeyboardFallback() {
       const t = e.touches[0];
       if (!t) return;
 
-      // 在菜单或结算页允许直接点击进入
       if (gameState === 'menu') {
         menuButtons.forEach(btn => btn.checkImmediateTap(t.clientX, t.clientY));
       } else if (gameState === 'gameover') {
@@ -1494,8 +1595,6 @@ function setupTouchMouseAndKeyboardFallback() {
       if (!handVisible) {
         if (e.touches.length >= 2) {
           currentGesture = 'double';
-        } else if (currentGesture === 'none') {
-          currentGesture = 'single';
         }
         cursorX = t.clientX;
         cursorY = t.clientY;
@@ -1527,7 +1626,6 @@ function setupTouchMouseAndKeyboardFallback() {
     { passive: false }
   );
 
-  // 2. 电脑鼠标滑动与点击支持
   window.addEventListener('mousedown', e => {
     if (e.target.closest('#boot-overlay') || e.target.closest('#gesture-dock')) return;
     if (gameState === 'menu') {
@@ -1539,20 +1637,18 @@ function setupTouchMouseAndKeyboardFallback() {
 
   window.addEventListener('mousemove', e => {
     if (handVisible) return;
-    if (currentGesture === 'none') currentGesture = 'single';
     palmCenterX = e.clientX;
     palmCenterY = e.clientY;
     recordCursorMovement(e.clientX, e.clientY, false);
     updateGestureDockUI();
   });
 
-  // 3. 键盘数字键 1~5 与空格键快捷切换
   window.addEventListener('keydown', e => {
     if (e.key === '1') currentGesture = 'single';
     if (e.key === '2') currentGesture = 'double';
-    if (e.key === '3') currentGesture = 'pinch';
-    if (e.key === '4') currentGesture = 'fist';
-    if (e.key === '5') currentGesture = 'palm';
+    if (e.key === '3') currentGesture = 'palm';
+    if (e.key === '4') currentGesture = 'pinch';
+    if (e.key === '5') currentGesture = 'fist';
     if (e.key === ' ' && gameState === 'playing' && roarCooldown === 0) {
       triggerSonicRoarUltimate();
     }

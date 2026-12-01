@@ -10,9 +10,8 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Orbitron:wght@600;800;900&family=Noto+Sans+SC:wght@400;700;900&display=swap" rel="stylesheet">
-  <!-- MediaPipe Hands & Camera Utils -->
+  <!-- MediaPipe Hands -->
   <script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands@0.4.1646424915/hands.js" crossorigin="anonymous"></script>
-  <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils@0.3.1640029074/camera_utils.js" crossorigin="anonymous"></script>
   <!-- p5.js & p5.sound.js -->
   <script src="https://cdnjs.cloudflare.com/ajax/libs/p5.js/1.9.4/p5.min.js"></script>
   <script src="https://cdnjs.cloudflare.com/ajax/libs/p5.js/1.9.4/addons/p5.sound.min.js"></script>
@@ -41,11 +40,11 @@
         </div>
       </div>
 
-      <!-- 中央能量与声波状态（手机端同样可见） -->
+      <!-- 中央能量与声波状态 -->
       <div class="hud-center">
         <div class="bar-group">
           <div class="bar-header">
-            <span>❄️ 寒冰能量</span>
+            <span>❄️ 握拳寒冰</span>
             <span id="freeze-pct">100%</span>
           </div>
           <div class="progress-track">
@@ -82,27 +81,34 @@
     <!-- 技能触发横幅 -->
     <div id="skill-banner"></div>
 
-    <!-- 底部手势实时图鉴 Dock（支持摄像头隔空识别，手机端也可直接点击切换技能模式） -->
+    <!-- 底部手势实时图鉴 Dock（自动识别切换，也可点击） -->
     <footer id="gesture-dock">
       <div class="gesture-card" data-gesture="single">
         <span class="g-icon">☝️</span>
         <div class="g-info">
           <strong>单指：疾风剑</strong>
-          <span>精准切割</span>
+          <span>灵敏快剑</span>
         </div>
       </div>
       <div class="gesture-card" data-gesture="double">
         <span class="g-icon">✌️</span>
         <div class="g-info">
-          <strong>双指：紫电重剑</strong>
+          <strong>双指：紫电剑</strong>
           <span>宽刃 · 得分+1</span>
+        </div>
+      </div>
+      <div class="gesture-card" data-gesture="palm">
+        <span class="g-icon">🖐️</span>
+        <div class="g-info">
+          <strong>张手：烈焰手刀</strong>
+          <span>切果 + 弹飞炸弹</span>
         </div>
       </div>
       <div class="gesture-card" data-gesture="pinch">
         <span class="g-icon">👌</span>
         <div class="g-info">
-          <strong>捏合：引力黑洞</strong>
-          <span>吸附全屏水果</span>
+          <strong>捏合：引力刃</strong>
+          <span>吸果 + 绞碎</span>
         </div>
       </div>
       <div class="gesture-card" data-gesture="fist">
@@ -110,13 +116,6 @@
         <div class="g-info">
           <strong>握拳：寒冰领域</strong>
           <span>全场慢动作</span>
-        </div>
-      </div>
-      <div class="gesture-card" data-gesture="palm">
-        <span class="g-icon">🖐️</span>
-        <div class="g-info">
-          <strong>五指：金刚护盾</strong>
-          <span>收刀 · 弹开炸弹</span>
         </div>
       </div>
       <div class="gesture-card" data-gesture="roar" id="roar-card-btn">
@@ -129,28 +128,27 @@
     </footer>
 
     <!-- 当前检测状态胶囊 -->
-    <div id="gesture-status-pill">📷 正在唤醒摄像头与 AI 手势引擎...</div>
+    <div id="gesture-status-pill">📷 等待开启摄像头与 AI 手势引擎...</div>
 
     <!-- 首次音频与权限唤醒遮罩 -->
     <div id="boot-overlay" class="overlay-screen">
       <div class="cyber-panel">
         <div class="badge-tag">p5.js + p5.sound + MediaPipe Hands (PC & 手机通用)</div>
         <h1 class="main-title">🥷 赛博隔空切水果</h1>
-        <p class="sub-desc">纯手势 & 麦克风声控交互 · 支持电脑与手机前置摄像头</p>
+        <p class="sub-desc">举手自动切换不同武器 · 麦克风大喊释放全屏狮吼功</p>
         <div class="feature-grid">
-          <div class="f-item"><span>☝️</span> 单指疾风刃</div>
-          <div class="f-item"><span>✌️</span> 双指狂暴重剑</div>
-          <div class="f-item"><span>👌</span> 捏合引力旋涡</div>
-          <div class="f-item"><span>✊</span> 握拳寒冰慢放</div>
-          <div class="f-item"><span>🖐️</span> 张手反弹护盾</div>
-          <div class="f-item"><span>🎤</span> 狮吼全屏震爆</div>
+          <div class="f-item"><span>☝️</span> 单指：疾风剑</div>
+          <div class="f-item"><span>✌️</span> 双指：紫电重剑</div>
+          <div class="f-item"><span>🖐️</span> 张手：烈焰手刀</div>
+          <div class="f-item"><span>👌</span> 捏合：引力旋涡</div>
+          <div class="f-item"><span>✊</span> 握拳：寒冰慢放</div>
+          <div class="f-item"><span>🎤</span> 大喊：狮吼震爆</div>
         </div>
         <button id="init-audio-btn" class="cyber-btn pulse-btn">
-          🔊 点击开启音效、麦克风与摄像头
+          🔊 点击开启摄像头、麦克风与音效
         </button>
         <p class="small-note">
-          💻 电脑/手机立放：把手指悬停在屏幕圆环上 1 秒即可隔空开始！<br/>
-          📱 手机手持兜底：也支持单指/双指划屏切割 + 对着手机大喊放狮吼功！
+          💡 <strong>操作说明</strong>：开启后无需手动点选武器！对着镜头伸单指、伸双指或直接张开手掌挥动，会自动切换对应刀光切水果！
         </p>
       </div>
     </div>
@@ -158,7 +156,7 @@
     <!-- 加载中画面 -->
     <div id="loading-overlay" class="overlay-screen hidden">
       <div class="loader-ring"></div>
-      <div id="loading-msg" class="loader-text">正在初始化 AI 手部追踪模型...</div>
+      <div id="loading-msg" class="loader-text">正在请求前置摄像头权限...</div>
     </div>
   </div>
 
