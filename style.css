@@ -410,10 +410,21 @@ html, body {
   font-size: clamp(26px, 6vw, 46px);
   font-weight: 900;
   letter-spacing: 1.5px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  filter: drop-shadow(0 0 20px rgba(0, 225, 255, 0.4));
+}
+
+.title-icon {
+  -webkit-text-fill-color: initial;
+}
+
+.title-gradient {
   background: linear-gradient(90deg, #fff, #7df9ff, #ffd700);
   -webkit-background-clip: text;
   -webkit-text-fill-color: transparent;
-  filter: drop-shadow(0 0 20px rgba(0, 225, 255, 0.4));
 }
 
 .sub-desc {

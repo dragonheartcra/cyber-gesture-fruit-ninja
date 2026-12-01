@@ -1063,7 +1063,7 @@ function triggerSonicRoarUltimate() {
     setTimeout(() => roarCard.classList.remove('active'), 1400);
   }
 
-  showSkillBanner('🦁 声控大招：狮吼功震碎全屏！', '#ffd700');
+  showSkillBanner('🔊 声控大招：狮吼功震碎全屏！', '#ffd700');
   flashScreen('radial-gradient(circle, rgba(255,215,0,0.75), rgba(255,80,0,0.35), transparent)');
 
   for (let i = 0; i < 3; i++) {
@@ -1088,7 +1088,7 @@ function triggerSonicRoarUltimate() {
     } else {
       f.slice(0);
       spawnSliceEffects(f);
-      addScore(f.pts + 1, f.x, f.y, '🦁 狮吼');
+      addScore(f.pts + 1, f.x, f.y, '🔊 狮吼');
     }
   });
 }
@@ -1457,7 +1457,7 @@ function drawMenuOverlay() {
   textStyle(BOLD);
   fill('#ffffff');
   textSize(constrain(width * 0.06, 22, 44));
-  text('🥷 隔空切水果 · 选择模式', width / 2, isPortrait ? height * 0.15 : height * 0.20);
+  text('🍉 手势切水果 · 选择模式', width / 2, isPortrait ? height * 0.15 : height * 0.20);
 
   fill(handVisible ? '#4eff95' : '#ffd166');
   textStyle(BOLD);
