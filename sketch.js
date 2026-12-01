@@ -37,6 +37,8 @@ let snowFlakes = [];
 let cameraActive = false;
 let aiModelReady = false;
 let aiErrorMsg = '';
+let handsInstance = null;
+let aiRetriedCpu = false;
 let handVisible = false;
 let handLandmarks = null;
 let currentGesture = 'single'; // single | double | palm | pinch | fist
@@ -751,14 +753,14 @@ async function initCameraMicAndAI() {
   // 第 1 步：请求前置摄像头（带超时保护，绝不卡死在加载页）
   try {
     loadingMsg.textContent = '📷 正在打开前置摄像头...';
-    const constraints = {
-      video: {
-        facingMode: 'user',
-        width: { ideal: isMobileDevice ? 480 : 960 },
-        height: { ideal: isMobileDevice ? 360 : 540 }
-      },
-      audio: false
-    };
+      const constraints = {
+        video: {
+          facingMode: 'user',
+          width: { ideal: isMobileDevice ? 480 : 640 },
+          height: { ideal: isMobileDevice ? 360 : 480 }
+        },
+        audio: false
+      };
     const stream = await navigator.mediaDevices.getUserMedia(constraints);
     videoEl.srcObject = stream;
     videoEl.setAttribute('playsinline', '');
@@ -792,41 +794,83 @@ async function initCameraMicAndAI() {
   // 第 4 步：后台初始化本地 MediaPipe Hands 模型并启动视频帧泵
   if (cameraActive && typeof Hands !== 'undefined') {
     try {
-      const hands = new Hands({
-        locateFile: file => `./mediapipe/${file}`
-      });
+      launchHandTracking(false);
 
-      // 手机端使用 modelComplexity: 0 (仅 2MB 的 lite 模型，加载与推理快 3 倍)
-      hands.setOptions({
-        maxNumHands: 1,
-        modelComplexity: isMobileDevice ? 0 : 1,
-        minDetectionConfidence: 0.45,
-        minTrackingConfidence: 0.40
-      });
-
-      hands.onResults(onHandResults);
-
-      let isSendingFrame = false;
-      async function pumpVideoFrame() {
-        if (cameraActive && videoEl.readyState >= 2 && videoEl.videoWidth > 0 && !isSendingFrame) {
-          isSendingFrame = true;
+      // 预热看门狗：6 秒仍无任何识别结果，自动切 CPU 推理兼容模式重试一次
+      setTimeout(() => {
+        if (aiModelReady || gameState === 'boot') return;
+        if (!aiRetriedCpu) {
+          aiRetriedCpu = true;
+          aiErrorMsg = '';
+          updateGestureDockUI();
           try {
-            await hands.send({ image: videoEl });
+            if (handsInstance && typeof handsInstance.close === 'function') handsInstance.close();
           } catch (e) {
-            console.warn('Frame send err:', e);
-            aiErrorMsg = e.message || String(e);
+            console.warn('close old hands:', e);
           }
-          isSendingFrame = false;
+          launchHandTracking(true);
+
+          setTimeout(() => {
+            if (!aiModelReady) {
+              aiErrorMsg = '模型加载超时，可直接用触屏/鼠标游玩';
+              updateGestureDockUI();
+            }
+          }, 8000);
+        } else if (!aiModelReady) {
+          aiErrorMsg = '模型加载超时，可直接用触屏/鼠标游玩';
+          updateGestureDockUI();
         }
-        requestAnimationFrame(pumpVideoFrame);
-      }
-      requestAnimationFrame(pumpVideoFrame);
+      }, 6000);
     } catch (err) {
       console.warn('MediaPipe 初始化失败:', err);
       aiErrorMsg = err.message || String(err);
       updateGestureDockUI();
     }
   }
+}
+
+// 创建 Hands 实例（统一使用 lite 模型：体积仅 2MB，推理快 3 倍，各端都不会卡初始化）
+function launchHandTracking(useCpu) {
+  const videoEl = document.getElementById('videoEl');
+
+  const instance = new Hands({
+    locateFile: file => `./mediapipe/${file}`
+  });
+
+  instance.setOptions({
+    maxNumHands: 1,
+    modelComplexity: 0,
+    minDetectionConfidence: 0.45,
+    minTrackingConfidence: 0.40,
+    useCpuInference: !!useCpu
+  });
+
+  instance.onResults(onHandResults);
+  handsInstance = instance;
+
+  let isSendingFrame = false;
+  function pumpVideoFrame() {
+    if (instance !== handsInstance) return; // 该实例已被替换，停止本循环
+
+    if (cameraActive && videoEl.readyState >= 2 && videoEl.videoWidth > 0 && !isSendingFrame) {
+      isSendingFrame = true;
+      // 不 await 超时，避免上一帧未完成时重复 send 造成模型状态错乱
+      instance
+        .send({ image: videoEl })
+        .catch(err => {
+          console.warn('Frame send err:', err);
+          if (!aiModelReady) {
+            aiErrorMsg = err.message || String(err);
+            updateGestureDockUI();
+          }
+        })
+        .finally(() => {
+          isSendingFrame = false;
+        });
+    }
+    requestAnimationFrame(pumpVideoFrame);
+  }
+  requestAnimationFrame(pumpVideoFrame);
 }
 
 // ─── 5种核心手势识别算法（带防抖稳定器） ──────────────────
