@@ -6,10 +6,11 @@
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
   <title>🍉 手势切水果</title>
-  <!-- 本地内置 MediaPipe Hands & p5.js + p5.sound.js（免海外CDN卡顿，手机秒开） -->
-  <script src="./mediapipe/hands.js"></script>
-  <script src="./mediapipe/p5.min.js"></script>
-  <script src="./mediapipe/p5.sound.min.js"></script>
+  <!-- p5.js + p5.sound.js -->
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/p5.js/1.9.4/p5.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/p5.js/1.9.4/addons/p5.sound.min.js"></script>
+  <!-- MediaPipe Hands（AI 手势识别） -->
+  <script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands@0.4.1646424915/hands.js" crossorigin="anonymous"></script>
   <link rel="stylesheet" href="style.css" />
 </head>
 <body>
