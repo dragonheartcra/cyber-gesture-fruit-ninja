@@ -1,0 +1,167 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <title>🥷 隔空切水果：赛博手势 & 狮吼声控版 (p5.js)</title>
+  <!-- Google Fonts -->
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Orbitron:wght@600;800;900&family=Noto+Sans+SC:wght@400;700;900&display=swap" rel="stylesheet">
+  <!-- MediaPipe Hands & Camera Utils -->
+  <script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands@0.4.1646424915/hands.js" crossorigin="anonymous"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils@0.3.1640029074/camera_utils.js" crossorigin="anonymous"></script>
+  <!-- p5.js & p5.sound.js -->
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/p5.js/1.9.4/p5.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/p5.js/1.9.4/addons/p5.sound.min.js"></script>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <div id="app">
+    <!-- 摄像头底层画面（水平镜像，兼容 iOS webkit-playsinline） -->
+    <video id="videoEl" autoplay playsinline webkit-playsinline muted></video>
+    <!-- p5.js 渲染画布容器 -->
+    <div id="canvas-container"></div>
+
+    <!-- 闪屏特效层 -->
+    <div id="screen-flash"></div>
+
+    <!-- 顶部游戏 HUD -->
+    <header id="hud" class="hidden">
+      <div class="hud-left">
+        <div class="stat-box">
+          <span class="stat-label">SCORE / 得分</span>
+          <span id="score-val" class="stat-value">0</span>
+        </div>
+        <div class="stat-box mode-tag-wrap">
+          <span class="stat-label">MODE / 模式</span>
+          <span id="mode-badge" class="mode-badge">经典街机</span>
+        </div>
+      </div>
+
+      <!-- 中央能量与声波状态（手机端同样可见） -->
+      <div class="hud-center">
+        <div class="bar-group">
+          <div class="bar-header">
+            <span>❄️ 寒冰能量</span>
+            <span id="freeze-pct">100%</span>
+          </div>
+          <div class="progress-track">
+            <div id="freeze-bar" class="progress-fill freeze-fill" style="width: 100%"></div>
+          </div>
+        </div>
+        <div class="bar-group">
+          <div class="bar-header">
+            <span>🎤 狮吼声波</span>
+            <span id="roar-status" class="ready">大喊触发</span>
+          </div>
+          <div class="progress-track mic-track">
+            <div id="mic-bar" class="progress-fill mic-fill" style="width: 0%"></div>
+            <div class="mic-threshold-line" title="触发阈值"></div>
+          </div>
+        </div>
+      </div>
+
+      <!-- 右侧生命值 / 倒计时 -->
+      <div class="hud-right">
+        <div id="lives-wrap" class="stat-box">
+          <span class="stat-label">LIVES / 漏果</span>
+          <div id="missed-icons" class="missed-dots"></div>
+        </div>
+        <div id="timer-wrap" class="stat-box hidden">
+          <span class="stat-label">TIME / 倒计时</span>
+          <span id="timer-val" class="stat-value timer-text">90s</span>
+        </div>
+      </div>
+    </header>
+
+    <!-- 连击大字提示 -->
+    <div id="combo-banner"></div>
+    <!-- 技能触发横幅 -->
+    <div id="skill-banner"></div>
+
+    <!-- 底部手势实时图鉴 Dock（支持摄像头隔空识别，手机端也可直接点击切换技能模式） -->
+    <footer id="gesture-dock">
+      <div class="gesture-card" data-gesture="single">
+        <span class="g-icon">☝️</span>
+        <div class="g-info">
+          <strong>单指：疾风剑</strong>
+          <span>精准切割</span>
+        </div>
+      </div>
+      <div class="gesture-card" data-gesture="double">
+        <span class="g-icon">✌️</span>
+        <div class="g-info">
+          <strong>双指：紫电重剑</strong>
+          <span>宽刃 · 得分+1</span>
+        </div>
+      </div>
+      <div class="gesture-card" data-gesture="pinch">
+        <span class="g-icon">👌</span>
+        <div class="g-info">
+          <strong>捏合：引力黑洞</strong>
+          <span>吸附全屏水果</span>
+        </div>
+      </div>
+      <div class="gesture-card" data-gesture="fist">
+        <span class="g-icon">✊</span>
+        <div class="g-info">
+          <strong>握拳：寒冰领域</strong>
+          <span>全场慢动作</span>
+        </div>
+      </div>
+      <div class="gesture-card" data-gesture="palm">
+        <span class="g-icon">🖐️</span>
+        <div class="g-info">
+          <strong>五指：金刚护盾</strong>
+          <span>收刀 · 弹开炸弹</span>
+        </div>
+      </div>
+      <div class="gesture-card" data-gesture="roar" id="roar-card-btn">
+        <span class="g-icon">🎤</span>
+        <div class="g-info">
+          <strong>大喊：狮吼功</strong>
+          <span>声波全屏秒杀</span>
+        </div>
+      </div>
+    </footer>
+
+    <!-- 当前检测状态胶囊 -->
+    <div id="gesture-status-pill">📷 正在唤醒摄像头与 AI 手势引擎...</div>
+
+    <!-- 首次音频与权限唤醒遮罩 -->
+    <div id="boot-overlay" class="overlay-screen">
+      <div class="cyber-panel">
+        <div class="badge-tag">p5.js + p5.sound + MediaPipe Hands (PC & 手机通用)</div>
+        <h1 class="main-title">🥷 赛博隔空切水果</h1>
+        <p class="sub-desc">纯手势 & 麦克风声控交互 · 支持电脑与手机前置摄像头</p>
+        <div class="feature-grid">
+          <div class="f-item"><span>☝️</span> 单指疾风刃</div>
+          <div class="f-item"><span>✌️</span> 双指狂暴重剑</div>
+          <div class="f-item"><span>👌</span> 捏合引力旋涡</div>
+          <div class="f-item"><span>✊</span> 握拳寒冰慢放</div>
+          <div class="f-item"><span>🖐️</span> 张手反弹护盾</div>
+          <div class="f-item"><span>🎤</span> 狮吼全屏震爆</div>
+        </div>
+        <button id="init-audio-btn" class="cyber-btn pulse-btn">
+          🔊 点击开启音效、麦克风与摄像头
+        </button>
+        <p class="small-note">
+          💻 电脑/手机立放：把手指悬停在屏幕圆环上 1 秒即可隔空开始！<br/>
+          📱 手机手持兜底：也支持单指/双指划屏切割 + 对着手机大喊放狮吼功！
+        </p>
+      </div>
+    </div>
+
+    <!-- 加载中画面 -->
+    <div id="loading-overlay" class="overlay-screen hidden">
+      <div class="loader-ring"></div>
+      <div id="loading-msg" class="loader-text">正在初始化 AI 手部追踪模型...</div>
+    </div>
+  </div>
+
+  <script src="sketch.js"></script>
+</body>
+</html>
